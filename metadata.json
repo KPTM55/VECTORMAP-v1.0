@@ -1,0 +1,6 @@
+{
+  "name": "VectorMap",
+  "description": "Precision mouse movement and hand-input mapping workbench with dot-graph segment sensitivity, direct mouse recording, background overlays, hold-to-run reset, and instant preset switching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
