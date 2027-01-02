@@ -65,6 +65,8 @@ export interface TriggerConfig {
   behavior: TriggerBehavior;
   /** Playback speed multiplier (0.25 to 3.0) */
   speed: number;
+  /** Optional baseline speed used to compute step durations when playback speed differs (from .bat runtime saves) */
+  baseSpeed?: number;
   /** Overall uniform movement size multiplier (0.1 to 4.0) without moving individual dots */
   movementScale: number;
   /** Global X sensitivity multiplier */
@@ -77,12 +79,19 @@ export interface TriggerConfig {
   loopWhileHeld: boolean;
   /** Attempt browser pointer lock on hold in live test mode */
   usePointerLock: boolean;
-  /** Repeatedly tap left click once per dot alongside the mapper while trigger is held */
+  /** Repeatedly tap left click on a fixed time interval while trigger is held */
   autoTapEnabled?: boolean;
-  /** Legacy unused interval field kept optional for backward compatibility */
+  /** Time between repeated left-clicks in ms (20 to 2000) */
   tapIntervalMs?: number;
-  /** Press duration of each dot-triggered left-click in ms (5 to 200) */
+  /** Press duration of each repeated left-click in ms (5 to 200) */
   tapHoldMs?: number;
+}
+
+export interface RadialWheelConfig {
+  id: string;
+  name: string;
+  openKey?: string;
+  presetIds: string[];
 }
 
 export interface MappingPreset {
@@ -103,6 +112,17 @@ export interface MappingPreset {
   updatedAt: number;
 }
 
+export interface ScreenDetectRegion {
+  /** Normalized left edge in [0, 1] */
+  x: number;
+  /** Normalized top edge in [0, 1] */
+  y: number;
+  /** Normalized width in [0.05, 1] */
+  w: number;
+  /** Normalized height in [0.05, 1] */
+  h: number;
+}
+
 export interface KeybindConfig {
   toggleAppEnabled: string;
   toggleAutoTap: string;
@@ -114,6 +134,8 @@ export interface KeybindConfig {
   sizeDown: string;
   speedUp: string;
   speedDown: string;
+  detectPreset: string;
+  autoDetectToggle: string;
   openOfflineEditor: string;
   exitRunner: string;
 }
@@ -128,6 +150,9 @@ export interface PresetsStoreState {
   activePresetId: string;
   presets: MappingPreset[];
   keybinds?: KeybindConfig;
+  radialWheels?: RadialWheelConfig[];
+  screenDetectRegion?: ScreenDetectRegion;
+  autoDetectEnabled?: boolean;
 }
 
 export interface PlaybackEvaluation {

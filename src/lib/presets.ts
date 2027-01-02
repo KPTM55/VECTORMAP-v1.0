@@ -1,13 +1,17 @@
 import {
   BackgroundConfig,
   BuiltinBackgroundId,
-  DirectSample,
   MappingPreset,
   PresetsStoreState,
   TriggerConfig,
 } from '../types';
-import { DEFAULT_AUTO_DOTS, DEFAULT_KEYBINDS, makeId, sampleRandomDotsFromTrack, syncSegmentsWithDots } from './mapping';
+import { DEFAULT_AUTO_DOTS, DEFAULT_KEYBINDS, makeId, syncSegmentsWithDots } from './mapping';
 import { WEAPON_TRACE_TEMPLATES } from './weaponPresets';
+import { createDefaultRadialWheels, normalizeRadialWheels } from './radialMenu';
+import {
+  DEFAULT_SCREEN_DETECT_REGION,
+  normalizeScreenDetectRegion,
+} from './screenDetect';
 
 export const STORAGE_KEY = 'vectormap_presets_v1';
 
@@ -35,8 +39,8 @@ export const BUILTIN_BACKGROUNDS: Record<
 export const DEFAULT_TRIGGER: TriggerConfig = {
   keyCode: 'MouseLeft',
   behavior: 'hold',
-  speed: 0.25,
-  movementScale: 1.0,
+  speed: 0.6,
+  movementScale: 0.9,
   sensitivityX: 1.0,
   sensitivityY: 1.0,
   invertY: false,
@@ -68,137 +72,11 @@ export function createBackground(
   };
 }
 
-function buildSampleArc(): DirectSample[] {
-  const points: DirectSample[] = [];
-  const steps = 28;
-  for (let i = 0; i <= steps; i++) {
-    const u = i / steps;
-    const t = Math.round(u * 1450);
-    const x = Math.sin(u * Math.PI * 2) * 0.14 + u * 0.16;
-    const y = u * 0.62 - Math.sin(u * Math.PI) * 0.04;
-    points.push({
-      t,
-      x: Number(x.toFixed(4)),
-      y: Number(y.toFixed(4)),
-    });
-  }
-  return points;
-}
-
 export function getDefaultPresets(): MappingPreset[] {
-  const now = Date.now();
-
-  const p1Dots = [
-    { id: 'd1_1', x: 0, y: -0.46 },
-    { id: 'd1_2', x: 0.02, y: -0.24 },
-    { id: 'd1_3', x: -0.05, y: -0.02 },
-    { id: 'd1_4', x: 0.08, y: 0.18 },
-    { id: 'd1_5', x: -0.09, y: 0.34 },
-    { id: 'd1_6', x: 0.04, y: 0.48 },
-  ];
-  const p1Segments = syncSegmentsWithDots(p1Dots, [
-    { id: 's1_1', fromId: 'd1_1', toId: 'd1_2', sensitivity: 1.0, durationMs: 90 },
-    { id: 's1_2', fromId: 'd1_2', toId: 'd1_3', sensitivity: 1.4, durationMs: 95 },
-    { id: 's1_3', fromId: 'd1_3', toId: 'd1_4', sensitivity: 1.85, durationMs: 105 },
-    { id: 's1_4', fromId: 'd1_4', toId: 'd1_5', sensitivity: 1.25, durationMs: 95 },
-    { id: 's1_5', fromId: 'd1_5', toId: 'd1_6', sensitivity: 0.85, durationMs: 90 },
-  ]);
-
-  const p2Dots = [
-    { id: 'd2_1', x: -0.48, y: -0.22 },
-    { id: 'd2_2', x: -0.18, y: 0.16 },
-    { id: 'd2_3', x: 0.12, y: -0.18 },
-    { id: 'd2_4', x: 0.34, y: 0.12 },
-    { id: 'd2_5', x: 0.52, y: -0.08 },
-  ];
-  const p2Segments = syncSegmentsWithDots(p2Dots, [
-    { id: 's2_1', fromId: 'd2_1', toId: 'd2_2', sensitivity: 1.15, durationMs: 105 },
-    { id: 's2_2', fromId: 'd2_2', toId: 'd2_3', sensitivity: 1.65, durationMs: 110 },
-    { id: 's2_3', fromId: 'd2_3', toId: 'd2_4', sensitivity: 0.9, durationMs: 95 },
-    { id: 's2_4', fromId: 'd2_4', toId: 'd2_5', sensitivity: 1.35, durationMs: 90 },
-  ]);
-
-  const p4Dots = [
-    { id: 'd4_1', x: 0, y: -0.22 },
-    { id: 'd4_2', x: 0.05, y: -0.05 },
-    { id: 'd4_3', x: -0.04, y: 0.12 },
-    { id: 'd4_4', x: 0, y: 0.28 },
-  ];
-  const p4Segments = syncSegmentsWithDots(p4Dots, [
-    { id: 's4_1', fromId: 'd4_1', toId: 'd4_2', sensitivity: 0.75, durationMs: 80 },
-    { id: 's4_2', fromId: 'd4_2', toId: 'd4_3', sensitivity: 1.1, durationMs: 90 },
-    { id: 's4_3', fromId: 'd4_3', toId: 'd4_4', sensitivity: 0.8, durationMs: 85 },
-  ]);
-
-  let p3SeedIdx = 0;
-  const p3Track = buildSampleArc();
-  const p3Origin = { x: -0.06, y: -0.3 };
-  const p3Auto = sampleRandomDotsFromTrack(p3Track, 6, () => {
-    const seq = [0.18, 0.37, 0.56, 0.79];
-    p3SeedIdx = (p3SeedIdx + 1) % seq.length;
-    return seq[p3SeedIdx];
-  }, p3Origin);
-
-  return [
-    {
-      id: 'preset_vertical_pull',
-      name: 'Vertical Pull',
-      mode: 'dots',
-      dots: p1Dots,
-      segments: p1Segments,
-      directSamples: p3Track,
-      autoDotCount: DEFAULT_AUTO_DOTS,
-      showTrackOverlay: false,
-      trackOrigin: p3Origin,
-      background: createBackground('reticle', 0.55),
-      trigger: { ...DEFAULT_TRIGGER },
-      updatedAt: now,
-    },
-    {
-      id: 'preset_precision_sweep',
-      name: 'Precision Sweep',
-      mode: 'dots',
-      dots: p2Dots,
-      segments: p2Segments,
-      directSamples: p3Track,
-      autoDotCount: 5,
-      showTrackOverlay: false,
-      trackOrigin: p3Origin,
-      background: createBackground('deskmat', 0.42, 1.0),
-      trigger: { ...DEFAULT_TRIGGER, speed: 0.25 },
-      updatedAt: now,
-    },
-    {
-      id: 'preset_hand_trace',
-      name: 'Hand Trace Alpha',
-      mode: 'direct',
-      dots: p3Auto.dots,
-      segments: p3Auto.segments,
-      directSamples: p3Track,
-      autoDotCount: 6,
-      showTrackOverlay: true,
-      trackOrigin: p3Origin,
-      background: createBackground('reticle', 0.42),
-      trigger: { ...DEFAULT_TRIGGER },
-      updatedAt: now,
-    },
-    {
-      id: 'preset_tight_stabilizer',
-      name: 'Tight Stabilizer',
-      mode: 'dots',
-      dots: p4Dots,
-      segments: p4Segments,
-      directSamples: p3Track,
-      autoDotCount: 4,
-      showTrackOverlay: false,
-      trackOrigin: p3Origin,
-      background: createBackground('none', 0.5),
-      trigger: { ...DEFAULT_TRIGGER, sensitivityX: 0.9, sensitivityY: 0.9 },
-      updatedAt: now,
-    },
-    ...buildWeaponPresets(now),
-  ];
+  return buildWeaponPresets(Date.now());
 }
+
+export const DEFAULT_ACTIVE_PRESET_ID = 'preset_dual_berettas';
 
 function buildWeaponPresets(now: number): MappingPreset[] {
   return WEAPON_TRACE_TEMPLATES.map((tpl) => {
@@ -214,7 +92,7 @@ function buildWeaponPresets(now: number): MappingPreset[] {
         fromId: from.id,
         toId: dots[idx + 1].id,
         sensitivity: 1.0,
-        durationMs: tpl.segmentDurationMs,
+        durationMs: tpl.segmentDurations?.[idx] ?? tpl.segmentDurationMs,
       })),
     );
     return {
@@ -228,7 +106,16 @@ function buildWeaponPresets(now: number): MappingPreset[] {
       showTrackOverlay: false,
       trackOrigin: { x: 0, y: 0 },
       background: createBackground('none', 0.5),
-      trigger: { ...DEFAULT_TRIGGER, speed: 0.25 },
+      trigger: {
+        ...DEFAULT_TRIGGER,
+        speed: tpl.defaultSpeed ?? 0.6,
+        ...(tpl.defaultBaseSpeed !== undefined ? { baseSpeed: tpl.defaultBaseSpeed } : {}),
+        movementScale: tpl.defaultMovementScale ?? DEFAULT_TRIGGER.movementScale,
+        autoTapEnabled: tpl.defaultAutoTapEnabled ?? false,
+        ...(tpl.defaultTapIntervalMs !== undefined
+          ? { tapIntervalMs: tpl.defaultTapIntervalMs }
+          : {}),
+      },
       updatedAt: now,
     };
   });
@@ -289,16 +176,36 @@ export function duplicatePreset(source: MappingPreset): MappingPreset {
 }
 
 export function loadPresetsState(): PresetsStoreState {
+  const buildFreshState = (): PresetsStoreState => {
+    const defaults = getDefaultPresets();
+    const activeId = defaults.some((p) => p.id === DEFAULT_ACTIVE_PRESET_ID)
+      ? DEFAULT_ACTIVE_PRESET_ID
+      : defaults[0].id;
+    return {
+      activePresetId: activeId,
+      presets: defaults,
+      keybinds: { ...DEFAULT_KEYBINDS },
+      radialWheels: createDefaultRadialWheels(defaults),
+      screenDetectRegion: { ...DEFAULT_SCREEN_DETECT_REGION },
+    };
+  };
+
   try {
+    const batImportKey = 'vectormap_bat_import_vecreal_62736619_v1';
+    if (localStorage.getItem(batImportKey) !== '1') {
+      localStorage.setItem(batImportKey, '1');
+      const importedState = buildFreshState();
+      savePresetsState(importedState);
+      return importedState;
+    }
+
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      const defaults = getDefaultPresets();
-      return { activePresetId: defaults[0].id, presets: defaults, keybinds: { ...DEFAULT_KEYBINDS } };
+      return buildFreshState();
     }
     const parsed = JSON.parse(raw) as Partial<PresetsStoreState>;
     if (!Array.isArray(parsed.presets) || parsed.presets.length === 0) {
-      const defaults = getDefaultPresets();
-      return { activePresetId: defaults[0].id, presets: defaults, keybinds: { ...DEFAULT_KEYBINDS } };
+      return buildFreshState();
     }
     const validActive = parsed.presets.some((p) => p.id === parsed.activePresetId)
       ? (parsed.activePresetId as string)
@@ -318,12 +225,69 @@ export function loadPresetsState(): PresetsStoreState {
     if (shouldMigrateSpeed) {
       localStorage.setItem(migratedSpeedKey, '1');
     }
-    const migratedSpeed025Key = 'vectormap_speed_025_v1';
-    const shouldMigrateSpeed025 = localStorage.getItem(migratedSpeed025Key) !== '1';
-    if (shouldMigrateSpeed025) {
-      localStorage.setItem(migratedSpeed025Key, '1');
+    const migratedSpeed30Key = 'vectormap_speed_30_v1';
+    const shouldMigrateSpeed30 = localStorage.getItem(migratedSpeed30Key) !== '1';
+    if (shouldMigrateSpeed30) {
+      localStorage.setItem(migratedSpeed30Key, '1');
     }
-    const mappedPresets: MappingPreset[] = parsed.presets.map((p) => {
+    const migratedSpeed030Key = 'vectormap_speed_030_v1';
+    const shouldMigrateSpeed030 = localStorage.getItem(migratedSpeed030Key) !== '1';
+    if (shouldMigrateSpeed030) {
+      localStorage.setItem(migratedSpeed030Key, '1');
+    }
+    const migratedSpeed055Key = 'vectormap_speed_055_v1';
+    const shouldMigrateSpeed055 = localStorage.getItem(migratedSpeed055Key) !== '1';
+    if (shouldMigrateSpeed055) {
+      localStorage.setItem(migratedSpeed055Key, '1');
+    }
+    const migratedSpeed070Key = 'vectormap_speed_070_v1';
+    const shouldMigrateSpeed070 = localStorage.getItem(migratedSpeed070Key) !== '1';
+    if (shouldMigrateSpeed070) {
+      localStorage.setItem(migratedSpeed070Key, '1');
+    }
+    const readdPistolsKey = 'vectormap_readd_pistols_v1';
+    const shouldReaddPistols = localStorage.getItem(readdPistolsKey) !== '1';
+    if (shouldReaddPistols) {
+      localStorage.setItem(readdPistolsKey, '1');
+      localStorage.setItem('vectormap_remove_pistols_v1', '1');
+    }
+    const migratedPistolsSpeed005Key = 'vectormap_pistols_speed_005_v1';
+    const shouldMigratePistols005 = localStorage.getItem(migratedPistolsSpeed005Key) !== '1';
+    if (shouldMigratePistols005) {
+      localStorage.setItem(migratedPistolsSpeed005Key, '1');
+    }
+    const migratedSize090Speed060Key = 'vectormap_size090_speed060_v1';
+    const shouldMigrateSize090Speed060 = localStorage.getItem(migratedSize090Speed060Key) !== '1';
+    if (shouldMigrateSize090Speed060) {
+      localStorage.setItem(migratedSize090Speed060Key, '1');
+    }
+    const pistolIds = new Set([
+      'preset_cz75a',
+      'preset_dual_berettas',
+      'preset_glock',
+      'preset_usps',
+    ]);
+    const allPistolIds = new Set([
+      'preset_deagle',
+      'preset_tec9',
+      'preset_glock',
+      'preset_usps',
+      'preset_cz75a',
+      'preset_dual_berettas',
+      'preset_p250',
+      'preset_fiveseven',
+    ]);
+    const allPistolNames = new Set([
+      'deagle',
+      'tec-9',
+      'glock',
+      'usp-s',
+      'cz75a',
+      'dual berettas',
+      'p250',
+      'five-seven',
+    ]);
+    const rawMappedPresets: MappingPreset[] = parsed.presets.map((p) => {
       const bg = { ...createBackground('none', 0.5), ...(p.background ?? {}), fit: 'contain' as const };
       if (shouldMigrateBg && bg.sourceType === 'deskmat' && Math.abs(bg.scale - 1.22) < 0.01) {
         bg.scale = 1;
@@ -336,6 +300,25 @@ export function loadPresetsState(): PresetsStoreState {
           }))
         : rawSegs;
       const baseSpeed = p.trigger?.speed ?? DEFAULT_TRIGGER.speed;
+      const isPistol =
+        allPistolIds.has(p.id) ||
+        allPistolNames.has((p.name ?? '').trim().toLowerCase());
+      const resolvedSpeed = shouldMigrateSize090Speed060
+        ? 0.6
+        : shouldMigratePistols005 && isPistol
+          ? 0.05
+          : shouldMigrateSpeed070
+            ? 0.7
+            : shouldMigrateSpeed055
+              ? 0.55
+              : shouldMigrateSpeed030
+                ? 0.3
+                : shouldMigrateSpeed30
+                  ? 30
+                  : baseSpeed;
+      const resolvedMovementScale = shouldMigrateSize090Speed060
+        ? 0.9
+        : (p.trigger?.movementScale ?? DEFAULT_TRIGGER.movementScale);
       return {
         ...p,
         autoDotCount: typeof p.autoDotCount === 'number' ? p.autoDotCount : DEFAULT_AUTO_DOTS,
@@ -347,12 +330,23 @@ export function loadPresetsState(): PresetsStoreState {
           ...DEFAULT_TRIGGER,
           ...(p.trigger ?? {}),
           behavior: 'hold',
-          speed: shouldMigrateSpeed025 ? 0.25 : baseSpeed,
+          speed: resolvedSpeed,
+          movementScale: resolvedMovementScale,
           ...(shouldMigrateLmb ? { keyCode: 'MouseLeft' } : {}),
         },
         background: bg,
       };
     });
+    const mappedPresets = rawMappedPresets;
+    if (mappedPresets.length === 0) {
+      const defaults = getDefaultPresets();
+      return {
+        activePresetId: defaults[0].id,
+        presets: defaults,
+        keybinds: { ...DEFAULT_KEYBINDS },
+        radialWheels: createDefaultRadialWheels(defaults),
+      };
+    }
 
     // Auto-add any missing traced weapon presets for returning users without overwriting custom presets
     const existingIds = new Set(mappedPresets.map((p) => p.id));
@@ -376,20 +370,258 @@ export function loadPresetsState(): PresetsStoreState {
         }
       }
     }
+    const swapggKey = 'vectormap_swapgg_dots_v1';
+    const shouldApplySwapgg = localStorage.getItem(swapggKey) !== '1';
+    if (shouldApplySwapgg) {
+      localStorage.setItem(swapggKey, '1');
+      const swapggIds = new Set([
+        'preset_ak47',
+        'preset_m4a4',
+        'preset_m4a1s',
+        'preset_famas',
+        'preset_galil',
+        'preset_mp7',
+        'preset_ump45',
+        'preset_mp9',
+        'preset_mac10',
+      ]);
+      for (const wp of weaponPresets) {
+        if (!swapggIds.has(wp.id)) continue;
+        const idx = mappedPresets.findIndex(
+          (p) => p.id === wp.id || p.name.trim().toLowerCase() === wp.name.trim().toLowerCase(),
+        );
+        if (idx >= 0) {
+          mappedPresets[idx] = {
+            ...mappedPresets[idx],
+            dots: wp.dots,
+            segments: wp.segments,
+            autoDotCount: wp.dots.length,
+            updatedAt: Date.now(),
+          };
+        } else {
+          mappedPresets.push(wp);
+          existingIds.add(wp.id);
+          existingNames.add(wp.name.trim().toLowerCase());
+        }
+      }
+    }
     for (const wp of weaponPresets) {
       if (!existingIds.has(wp.id) && !existingNames.has(wp.name.trim().toLowerCase())) {
         mappedPresets.push(wp);
+        existingIds.add(wp.id);
+        existingNames.add(wp.name.trim().toLowerCase());
+      } else if (shouldReaddPistols && pistolIds.has(wp.id)) {
+        const idx = mappedPresets.findIndex(
+          (p) => p.id === wp.id || p.name.trim().toLowerCase() === wp.name.trim().toLowerCase(),
+        );
+        if (idx >= 0) {
+          mappedPresets[idx] = {
+            ...mappedPresets[idx],
+            dots: wp.dots,
+            segments: wp.segments,
+            autoDotCount: wp.dots.length,
+            updatedAt: Date.now(),
+          };
+        }
+      }
+    }
+
+    const famasGifKey = 'vectormap_famas_gif_v1';
+    if (localStorage.getItem(famasGifKey) !== '1') {
+      localStorage.setItem(famasGifKey, '1');
+      const freshFamas = weaponPresets.find((wp) => wp.id === 'preset_famas');
+      if (freshFamas) {
+        const famasIdx = mappedPresets.findIndex(
+          (p) => p.id === 'preset_famas' || p.name.trim().toLowerCase() === 'famas',
+        );
+        if (famasIdx >= 0) {
+          mappedPresets[famasIdx] = {
+            ...mappedPresets[famasIdx],
+            dots: freshFamas.dots,
+            segments: freshFamas.segments,
+            autoDotCount: freshFamas.dots.length,
+            mode: 'dots',
+            trigger: {
+              ...mappedPresets[famasIdx].trigger,
+              speed: 0.6,
+              movementScale: 0.9,
+            },
+            updatedAt: Date.now(),
+          };
+        }
+      }
+    }
+
+    const galilGifKey = 'vectormap_galil_gif_v1';
+    if (localStorage.getItem(galilGifKey) !== '1') {
+      localStorage.setItem(galilGifKey, '1');
+      const freshGalil = weaponPresets.find((wp) => wp.id === 'preset_galil');
+      if (freshGalil) {
+        const galilIdx = mappedPresets.findIndex(
+          (p) => p.id === 'preset_galil' || p.name.trim().toLowerCase() === 'galil',
+        );
+        if (galilIdx >= 0) {
+          mappedPresets[galilIdx] = {
+            ...mappedPresets[galilIdx],
+            dots: freshGalil.dots,
+            segments: freshGalil.segments,
+            autoDotCount: freshGalil.dots.length,
+            mode: 'dots',
+            trigger: {
+              ...mappedPresets[galilIdx].trigger,
+              speed: freshGalil.trigger.speed,
+              baseSpeed: freshGalil.trigger.baseSpeed,
+              movementScale: freshGalil.trigger.movementScale,
+            },
+            updatedAt: Date.now(),
+          };
+        }
+      }
+    }
+
+    const batch11GifKey = 'vectormap_gif_batch_11_v1';
+    const shouldApplyBatch11 = localStorage.getItem(batch11GifKey) !== '1';
+    if (shouldApplyBatch11) {
+      localStorage.setItem(batch11GifKey, '1');
+      const batch11Ids = new Set([
+        'preset_ak47',
+        'preset_sg553',
+        'preset_aug',
+        'preset_m249',
+        'preset_m4a4',
+        'preset_ump45',
+        'preset_bizon',
+        'preset_p90',
+        'preset_mac10',
+        'preset_mp7',
+        'preset_mp9',
+      ]);
+      for (const wp of weaponPresets) {
+        if (!batch11Ids.has(wp.id)) continue;
+        const idx = mappedPresets.findIndex(
+          (p) => p.id === wp.id || p.name.trim().toLowerCase() === wp.name.trim().toLowerCase(),
+        );
+        if (idx >= 0) {
+          mappedPresets[idx] = {
+            ...mappedPresets[idx],
+            dots: wp.dots,
+            segments: wp.segments,
+            autoDotCount: wp.dots.length,
+            mode: 'dots',
+            trigger: {
+              ...mappedPresets[idx].trigger,
+              speed: wp.trigger.speed,
+              ...(wp.trigger.baseSpeed !== undefined ? { baseSpeed: wp.trigger.baseSpeed } : {}),
+              movementScale: wp.trigger.movementScale,
+            },
+            updatedAt: Date.now(),
+          };
+        } else {
+          mappedPresets.push(wp);
+          existingIds.add(wp.id);
+          existingNames.add(wp.name.trim().toLowerCase());
+        }
+      }
+    }
+
+    const batchPistols8Key = 'vectormap_gif_batch_pistols_8_v1';
+    const shouldApplyPistols8 = localStorage.getItem(batchPistols8Key) !== '1';
+    if (shouldApplyPistols8) {
+      localStorage.setItem(batchPistols8Key, '1');
+      for (const wp of weaponPresets) {
+        if (!allPistolIds.has(wp.id)) continue;
+        const idx = mappedPresets.findIndex(
+          (p) => p.id === wp.id || p.name.trim().toLowerCase() === wp.name.trim().toLowerCase(),
+        );
+        if (idx >= 0) {
+          mappedPresets[idx] = {
+            ...mappedPresets[idx],
+            dots: wp.dots,
+            segments: wp.segments,
+            autoDotCount: wp.dots.length,
+            mode: 'dots',
+            trigger: {
+              ...mappedPresets[idx].trigger,
+              speed: wp.trigger.speed,
+              ...(wp.trigger.baseSpeed !== undefined ? { baseSpeed: wp.trigger.baseSpeed } : {}),
+              movementScale: wp.trigger.movementScale,
+              autoTapEnabled: wp.trigger.autoTapEnabled,
+            },
+            updatedAt: Date.now(),
+          };
+        } else {
+          mappedPresets.push(wp);
+          existingIds.add(wp.id);
+          existingNames.add(wp.name.trim().toLowerCase());
+        }
+      }
+    }
+
+    const finalActiveId = mappedPresets.some((p) => p.id === validActive)
+      ? validActive
+      : mappedPresets[0].id;
+
+    let radialWheels = normalizeRadialWheels(parsed.radialWheels, mappedPresets);
+    const migratedRadial7Key = 'vectormap_radial_7_v1';
+    if (localStorage.getItem(migratedRadial7Key) !== '1') {
+      localStorage.setItem(migratedRadial7Key, '1');
+      radialWheels = createDefaultRadialWheels(mappedPresets);
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            ...parsed,
+            activePresetId: finalActiveId,
+            presets: mappedPresets,
+            radialWheels,
+          }),
+        );
+      } catch {
+        // Ignore quota errors
+      }
+    } else if (shouldReaddPistols && !Array.isArray(parsed.radialWheels)) {
+      radialWheels = createDefaultRadialWheels(mappedPresets);
+    }
+
+    const cs2NamesKey = 'vectormap_cs2_names_v1';
+    if (localStorage.getItem(cs2NamesKey) !== '1') {
+      localStorage.setItem(cs2NamesKey, '1');
+      const nameById = new Map(WEAPON_TRACE_TEMPLATES.map((tpl) => [tpl.id, tpl.name]));
+      let renamed = false;
+      for (let i = 0; i < mappedPresets.length; i++) {
+        const nextName = nameById.get(mappedPresets[i].id);
+        if (nextName && mappedPresets[i].name !== nextName) {
+          mappedPresets[i] = { ...mappedPresets[i], name: nextName };
+          renamed = true;
+        }
+      }
+      if (renamed) {
+        try {
+          localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({
+              ...parsed,
+              activePresetId: finalActiveId,
+              presets: mappedPresets,
+              radialWheels,
+            }),
+          );
+        } catch {
+          // Ignore quota errors
+        }
       }
     }
 
     return {
-      activePresetId: validActive,
+      activePresetId: finalActiveId,
       keybinds: { ...DEFAULT_KEYBINDS, ...(parsed.keybinds ?? {}) },
       presets: mappedPresets,
+      radialWheels,
+      screenDetectRegion: normalizeScreenDetectRegion(parsed.screenDetectRegion),
+      autoDetectEnabled: Boolean(parsed.autoDetectEnabled),
     };
   } catch {
-    const defaults = getDefaultPresets();
-    return { activePresetId: defaults[0].id, presets: defaults, keybinds: { ...DEFAULT_KEYBINDS } };
+    return buildFreshState();
   }
 }
 
@@ -412,6 +644,9 @@ export function serializeAllPresets(state: PresetsStoreState): string {
       exportedAt: new Date().toISOString(),
       activePresetId: state.activePresetId,
       presets: state.presets,
+      radialWheels: normalizeRadialWheels(state.radialWheels, state.presets),
+      screenDetectRegion: normalizeScreenDetectRegion(state.screenDetectRegion),
+      autoDetectEnabled: Boolean(state.autoDetectEnabled),
     },
     null,
     2,

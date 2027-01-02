@@ -8,6 +8,7 @@ import {
   Monitor,
   Plus,
   Repeat2,
+  ScanSearch,
   Shuffle,
   Terminal,
   Trash2,
@@ -21,9 +22,21 @@ import {
   LiveTelemetry,
   MappingMode,
   MappingPreset,
+  RadialWheelConfig,
+  ScreenDetectRegion,
   WorkspaceMode,
 } from '../types';
+import { formatWheelKeyLabel } from '../lib/radialMenu';
 import {
+  buildScreenDetectIconPayload,
+  decodeWeaponIconHex,
+  DEFAULT_SCREEN_DETECT_REGION,
+  normalizeScreenDetectRegion,
+  SCREEN_DETECT_REGION_PRESETS,
+} from '../lib/screenDetect';
+import { WEAPON_ICON_H, WEAPON_ICON_W } from '../lib/weaponIcons';
+import {
+  DEFAULT_TAP_INTERVAL_MS,
   formatKeyLabel,
   getTotalDotDurationMs,
   MAX_AUTO_DOTS,
@@ -31,12 +44,14 @@ import {
   MAX_MOVEMENT_SCALE,
   MAX_SENSITIVITY,
   MAX_TAP_HOLD_MS,
+  MAX_TAP_INTERVAL_MS,
   MIN_AUTO_DOTS,
   MIN_DURATION_MS,
   MIN_MOVEMENT_SCALE,
   MIN_SENSITIVITY,
   MIN_TAP_HOLD_MS,
-  clamp,
+  MIN_TAP_INTERVAL_MS,
+  normalizeTapTiming,
   roundTo,
 } from '../lib/mapping';
 import { BUILTIN_BACKGROUNDS } from '../lib/presets';
@@ -87,6 +102,14 @@ interface InspectorPanelProps {
   onToggleAutoTapForPreset?: (id: string, enabled: boolean) => void;
   onSetAutoTapAllPresets?: (enabled: boolean) => void;
   onCapturingKeyChange?: (capturing: boolean) => void;
+  radialWheels?: RadialWheelConfig[];
+  onUpdateRadialWheel?: (wheelIndex: number, patch: { name?: string; openKey?: string; presetIds?: string[] }) => void;
+  onResetRadialWheels?: () => void;
+  screenDetectRegion?: ScreenDetectRegion;
+  onUpdateScreenDetectRegion?: (region: ScreenDetectRegion) => void;
+  onResetScreenDetectRegion?: () => void;
+  autoDetectEnabled?: boolean;
+  onToggleAutoDetectEnabled?: (enabled: boolean) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -132,15 +155,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onToggleAutoTapForPreset,
   onSetAutoTapAllPresets,
   onCapturingKeyChange,
+  radialWheels,
+  onUpdateRadialWheel,
+  onResetRadialWheels,
+  screenDetectRegion,
+  onUpdateScreenDetectRegion,
+  onResetScreenDetectRegion,
+  autoDetectEnabled = false,
+  onToggleAutoDetectEnabled,
 }) => {
   const [activeTab, setActiveTab] = useState<InspectorTab>('map');
+  const [activeWheelTab, setActiveWheelTab] = useState(0);
   const [capturingTarget, setCapturingTarget] = useState<'trigger' | keyof KeybindConfig | null>(null);
   const [renameDraft, setRenameDraft] = useState(preset.name);
   const [newPresetName, setNewPresetName] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [detectPreviewUrl, setDetectPreviewUrl] = useState<string | null>(null);
+  const [showLinkedIcons, setShowLinkedIcons] = useState(false);
   const bgFileRef = useRef<HTMLInputElement>(null);
   const importFileRef = useRef<HTMLInputElement>(null);
+  const detectPreviewFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setRenameDraft(preset.name);
@@ -206,7 +241,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   })();
 
   const movementScale = preset.trigger.movementScale ?? 1;
-  const tapHoldMs = Math.round(clamp(preset.trigger.tapHoldMs ?? 25, MIN_TAP_HOLD_MS, MAX_TAP_HOLD_MS));
+  const tapTiming = normalizeTapTiming(preset.trigger.tapIntervalMs, preset.trigger.tapHoldMs);
+  const tapIntervalMs = tapTiming.intervalMs;
+  const tapHoldMs = tapTiming.holdMs;
+  const maxAllowedHoldMs = Math.max(MIN_TAP_HOLD_MS, Math.min(MAX_TAP_HOLD_MS, tapIntervalMs - 5));
   const autoTapEnabled = Boolean(preset.trigger.autoTapEnabled);
   const totalDurationMs =
     preset.segments.length > 0
@@ -311,10 +349,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
             {autoTapEnabled && (
               <div className="flex items-center justify-between pt-1 border-t border-[#1D2432]">
-                <span className="font-sans text-slate-400">Dot clicks</span>
+                <span className="font-sans text-slate-400">Timed clicks</span>
                 <span className={liveTelemetry.tapDown ? 'text-sky-300 font-semibold' : 'text-slate-200'}>
-                  {liveTelemetry.tapCount ?? 0}
-                  {preset.dots.length >= 2 && !preset.trigger.loopWhileHeld ? ` / ${preset.dots.length}` : ''} ·{' '}
+                  {liveTelemetry.tapCount ?? 0} ({tapIntervalMs}ms) ·{' '}
                   {liveTelemetry.tapDown ? 'DOWN' : 'UP'}
                 </span>
               </div>
@@ -419,10 +456,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <span className="font-mono text-xs text-sky-300 tabular-nums">
                     {movementScale.toFixed(2)}×
                   </span>
-                  {Math.abs(movementScale - 1) > 0.01 && (
+                  {Math.abs(movementScale - 0.9) > 0.01 && (
                     <button
                       type="button"
-                      onClick={() => onUpdateTrigger({ movementScale: 1 })}
+                      onClick={() => onUpdateTrigger({ movementScale: 0.9 })}
                       className="text-[11px] text-slate-400 hover:text-sky-300"
                     >
                       Reset
@@ -821,8 +858,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <input
                 id="vm-speed"
                 type="range"
-                min={0.25}
-                max={10.0}
+                min={0.05}
+                max={30.0}
                 step={0.05}
                 value={preset.trigger.speed}
                 onChange={(e) =>
@@ -831,32 +868,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 className="vm-slider"
               />
               <div className="grid grid-cols-4 gap-1 mt-1.5">
-                {[1, 2, 5, 10].map((val) => (
+                {[0.6, 1, 5, 30].map((val) => (
                   <button
                     key={val}
                     type="button"
                     onClick={() => onUpdateTrigger({ speed: val })}
                     className={`rounded-md border py-1 text-[10px] font-mono font-medium transition-colors ${
-                      Math.abs(preset.trigger.speed - val) < 0.05
+                      Math.abs(preset.trigger.speed - val) < 0.02
                         ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
                         : 'border-[#242D3E] bg-[#0D1118] text-slate-400 hover:text-slate-100 hover:border-[#34415A]'
                     }`}
                   >
-                    {val}×
+                    {val === 0.6 ? '0.60×' : `${val}×`}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Repeated Left Click (1 click per dot) */}
+            {/* Repeated Left Click (time-based interval) */}
             <div className="space-y-2.5 pt-2 border-t border-[#1E2532]">
               <label className="flex items-center justify-between gap-3 cursor-pointer">
                 <div>
                   <span className="block text-xs font-semibold text-slate-100">
                     Repeated Left Click
                   </span>
-                  <span className="block text-[11px] text-slate-400" data-testid="autotap-dot-summary">
-                    1 click at every dot ({preset.dots.length} {preset.dots.length === 1 ? 'click' : 'clicks'}) · Toggle: {formatKeyLabel(keybinds.toggleAutoTap)}
+                  <span className="block text-[11px] text-slate-400" data-testid="autotap-time-summary">
+                    Every {tapIntervalMs} ms ({tapTiming.cps} clicks/sec) · Toggle: {formatKeyLabel(keybinds.toggleAutoTap)}
                   </span>
                 </div>
                 <input
@@ -866,6 +903,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   onChange={(e) =>
                     onUpdateTrigger({
                       autoTapEnabled: e.target.checked,
+                      tapIntervalMs,
                       tapHoldMs,
                     })
                   }
@@ -874,7 +912,72 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </label>
 
               {autoTapEnabled && (
-                <div className="space-y-2 rounded-lg border border-[#1E2532] bg-[#0D1118]/80 p-2.5">
+                <div className="space-y-2.5 rounded-lg border border-[#1E2532] bg-[#0D1118]/80 p-2.5">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="vm-tap-interval" className="text-[11px] text-slate-300">
+                        Click interval (ms)
+                      </label>
+                      <input
+                        type="number"
+                        min={MIN_TAP_INTERVAL_MS}
+                        max={MAX_TAP_INTERVAL_MS}
+                        step={5}
+                        value={tapIntervalMs}
+                        aria-label="Click interval in milliseconds"
+                        data-testid="autotap-interval-input"
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          if (!Number.isFinite(val)) return;
+                          const next = normalizeTapTiming(val, tapHoldMs);
+                          onUpdateTrigger({
+                            tapIntervalMs: next.intervalMs,
+                            tapHoldMs: next.holdMs,
+                          });
+                        }}
+                        className="w-16 rounded-md border border-[#263042] bg-[#0B0E14] px-1.5 py-0.5 text-right font-mono text-[11px] text-slate-100 tabular-nums focus:outline-none focus:border-sky-400"
+                      />
+                    </div>
+                    <input
+                      id="vm-tap-interval"
+                      type="range"
+                      min={MIN_TAP_INTERVAL_MS}
+                      max={MAX_TAP_INTERVAL_MS}
+                      step={5}
+                      value={tapIntervalMs}
+                      onChange={(e) => {
+                        const next = normalizeTapTiming(Number(e.target.value), tapHoldMs);
+                        onUpdateTrigger({
+                          tapIntervalMs: next.intervalMs,
+                          tapHoldMs: next.holdMs,
+                        });
+                      }}
+                      className="vm-slider"
+                    />
+                    <div className="grid grid-cols-4 gap-1 mt-1.5">
+                      {[50, 100, 150, 250].map((ms) => (
+                        <button
+                          key={ms}
+                          type="button"
+                          onClick={() => {
+                            const next = normalizeTapTiming(ms, tapHoldMs);
+                            onUpdateTrigger({
+                              tapIntervalMs: next.intervalMs,
+                              tapHoldMs: next.holdMs,
+                            });
+                          }}
+                          className={`rounded-md border py-1 text-[10px] font-mono font-medium transition-colors ${
+                            tapIntervalMs === ms
+                              ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                              : 'border-[#242D3E] bg-[#0D1118] text-slate-400 hover:text-slate-100 hover:border-[#34415A]'
+                          }`}
+                        >
+                          {ms}ms
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label htmlFor="vm-tap-hold" className="text-[11px] text-slate-300">
@@ -883,7 +986,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <input
                         type="number"
                         min={MIN_TAP_HOLD_MS}
-                        max={MAX_TAP_HOLD_MS}
+                        max={maxAllowedHoldMs}
                         step={5}
                         value={tapHoldMs}
                         aria-label="Press duration in milliseconds"
@@ -891,8 +994,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         onChange={(e) => {
                           const val = Number(e.target.value);
                           if (!Number.isFinite(val)) return;
+                          const next = normalizeTapTiming(tapIntervalMs, val);
                           onUpdateTrigger({
-                            tapHoldMs: Math.round(clamp(val, MIN_TAP_HOLD_MS, MAX_TAP_HOLD_MS)),
+                            tapIntervalMs: next.intervalMs,
+                            tapHoldMs: next.holdMs,
                           });
                         }}
                         className="w-16 rounded-md border border-[#263042] bg-[#0B0E14] px-1.5 py-0.5 text-right font-mono text-[11px] text-slate-100 tabular-nums focus:outline-none focus:border-sky-400"
@@ -902,19 +1007,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       id="vm-tap-hold"
                       type="range"
                       min={MIN_TAP_HOLD_MS}
-                      max={MAX_TAP_HOLD_MS}
+                      max={maxAllowedHoldMs}
                       step={5}
                       value={tapHoldMs}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const next = normalizeTapTiming(tapIntervalMs, Number(e.target.value));
                         onUpdateTrigger({
-                          tapHoldMs: Math.round(clamp(Number(e.target.value), MIN_TAP_HOLD_MS, MAX_TAP_HOLD_MS)),
-                        })
-                      }
+                          tapIntervalMs: next.intervalMs,
+                          tapHoldMs: next.holdMs,
+                        });
+                      }}
                       className="vm-slider"
                     />
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Click timing follows each dot automatically and scales with Playback Speed.
+                    Repeats left clicks on a fixed time interval while holding your trigger (default {DEFAULT_TAP_INTERVAL_MS} ms).
                   </p>
                 </div>
               )}
@@ -954,6 +1061,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     {presets.map((item) => {
                       const checked = Boolean(item.trigger.autoTapEnabled);
                       const isActive = item.id === preset.id;
+                      const itemTiming = normalizeTapTiming(
+                        item.trigger.tapIntervalMs,
+                        item.trigger.tapHoldMs,
+                      );
                       return (
                         <label
                           key={item.id}
@@ -973,7 +1084,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             <span className="truncate">{item.name}</span>
                           </span>
                           <span className="font-mono text-[10px] text-slate-500 shrink-0 tabular-nums">
-                            {item.dots.length}d
+                            {itemTiming.intervalMs}ms
                           </span>
                         </label>
                       );
@@ -982,6 +1093,168 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Radial Wheels (7) Customization */}
+            {radialWheels && radialWheels.length > 0 && onUpdateRadialWheel && (() => {
+              const safeIdx = Math.min(Math.max(0, activeWheelTab), radialWheels.length - 1);
+              const selectedWheel = radialWheels[safeIdx];
+              const assignedSet = new Set(selectedWheel.presetIds);
+              const selectedKeyLabel = formatWheelKeyLabel(selectedWheel.openKey);
+              return (
+                <div
+                  className="space-y-2.5 pt-2 border-t border-[#1E2532]"
+                  data-testid="radial-wheels-customizer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-100">
+                      Radial Wheels ({radialWheels.length})
+                    </h3>
+                    {onResetRadialWheels && (
+                      <button
+                        type="button"
+                        data-testid="radial-wheels-reset"
+                        onClick={onResetRadialWheels}
+                        className="text-[11px] font-medium text-sky-400 hover:text-sky-300 transition-colors"
+                      >
+                        Reset 7 Wheels
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1">
+                    {radialWheels.map((wheel, idx) => {
+                      const isSelected = idx === safeIdx;
+                      const kLbl = formatWheelKeyLabel(wheel.openKey);
+                      return (
+                        <button
+                          key={wheel.id}
+                          type="button"
+                          data-testid={`radial-custom-tab-${idx}`}
+                          onClick={() => setActiveWheelTab(idx)}
+                          className={`rounded-md border px-1.5 py-1.5 text-left transition-colors min-w-0 ${
+                            isSelected
+                              ? 'border-sky-400/70 bg-sky-500/15 text-sky-100'
+                              : 'border-[#242D3E] bg-[#0D1118] text-slate-400 hover:text-slate-200 hover:border-[#34415A]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono">
+                            <span className="text-sky-300 font-semibold">{kLbl}</span>
+                            <span className="tabular-nums opacity-75">{wheel.presetIds.length}</span>
+                          </div>
+                          <div className="text-[10px] font-medium truncate mt-0.5">
+                            {wheel.name}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="rounded-lg border border-[#1E2532] bg-[#0D1118]/75 p-2.5 space-y-2">
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1 min-w-0">
+                        <label
+                          htmlFor="vm-radial-wheel-name"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Wheel {safeIdx + 1} name
+                        </label>
+                        <input
+                          id="vm-radial-wheel-name"
+                          type="text"
+                          maxLength={24}
+                          value={selectedWheel.name}
+                          data-testid="radial-wheel-name-input"
+                          onChange={(e) =>
+                            onUpdateRadialWheel(safeIdx, { name: e.target.value })
+                          }
+                          className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                        />
+                      </div>
+                      <div className="shrink-0">
+                        <span className="block text-[11px] text-slate-400 mb-1">Key</span>
+                        <span
+                          data-testid="radial-wheel-key-badge"
+                          className="inline-flex h-[28px] min-w-[42px] items-center justify-center rounded-md border border-sky-400/40 bg-sky-500/12 px-2 font-mono text-xs font-semibold text-sky-200"
+                        >
+                          {selectedKeyLabel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[11px] font-medium text-slate-300">
+                        Presets on Wheel {safeIdx + 1} ({selectedWheel.presetIds.length}/{presets.length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="radial-wheel-assign-all"
+                          onClick={() =>
+                            onUpdateRadialWheel(safeIdx, {
+                              presetIds: presets.map((item) => item.id),
+                            })
+                          }
+                          className="text-[10px] font-medium text-sky-400 hover:text-sky-300 transition-colors"
+                        >
+                          All
+                        </button>
+                        <span className="text-slate-600 text-[10px]">·</span>
+                        <button
+                          type="button"
+                          data-testid="radial-wheel-clear"
+                          onClick={() =>
+                            onUpdateRadialWheel(safeIdx, { presetIds: [] })
+                          }
+                          className="text-[10px] font-medium text-slate-400 hover:text-slate-200 transition-colors"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className="max-h-40 overflow-y-auto vm-scroll space-y-1 pr-1"
+                      data-testid="radial-wheel-preset-list"
+                    >
+                      {presets.map((item) => {
+                        const checked = assignedSet.has(item.id);
+                        return (
+                          <label
+                            key={item.id}
+                            className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-[11px] cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-sky-500/10 text-slate-100'
+                                : 'hover:bg-[#161C27] text-slate-400'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const nextIds = e.target.checked
+                                    ? [...selectedWheel.presetIds, item.id]
+                                    : selectedWheel.presetIds.filter((id) => id !== item.id);
+                                  onUpdateRadialWheel(safeIdx, { presetIds: nextIds });
+                                }}
+                                className="h-3.5 w-3.5 rounded accent-sky-500 shrink-0"
+                              />
+                              <span className="truncate">{item.name}</span>
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500 shrink-0 tabular-nums">
+                              {item.dots.length}d
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Hold <strong>{selectedKeyLabel}</strong> to open Wheel {safeIdx + 1} · Press <strong>1–6 / Alt</strong> or <strong>scroll</strong> to switch radials.
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="space-y-2 pt-2 border-t border-[#1E2532]">
               <label className="flex items-center justify-between gap-3 cursor-pointer">
@@ -1052,6 +1325,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     { key: 'sizeDown', label: 'Size down' },
                     { key: 'speedUp', label: 'Speed up' },
                     { key: 'speedDown', label: 'Speed down' },
+                    { key: 'detectPreset', label: 'Screen detect (.bat)' },
+                    { key: 'autoDetectToggle', label: 'Auto-switch ON / OFF (.bat)' },
                     { key: 'openOfflineEditor', label: 'Open editor (.bat)' },
                     { key: 'exitRunner', label: 'Exit runner (.bat)' },
                   ] as { key: keyof KeybindConfig; label: string }[]
@@ -1100,8 +1375,312 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <dt className="text-slate-400">Nudge / Delete dot</dt>
                   <dd className="font-mono text-slate-300">Arrows / Del</dd>
                 </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-slate-400">Radial preset wheel</dt>
+                  <dd className="font-mono text-sky-300">Hold 1–6 / Alt</dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-slate-400">Calibrate detect box</dt>
+                  <dd className="font-mono text-sky-300">
+                    Shift + {formatKeyLabel(keybinds.detectPreset)}
+                  </dd>
+                </div>
               </dl>
             </div>
+
+            {/* Key-Triggered Screen Detector (.bat) */}
+            {onUpdateScreenDetectRegion && (() => {
+              const curRegion = normalizeScreenDetectRegion(
+                screenDetectRegion ?? DEFAULT_SCREEN_DETECT_REGION,
+              );
+              const detectKeyLabel = formatKeyLabel(keybinds.detectPreset);
+              return (
+                <div
+                  className="pt-3 border-t border-[#1E2532] space-y-2.5"
+                  data-testid="screen-detect-section"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                      <ScanSearch className="w-3.5 h-3.5 text-sky-400" />
+                      Screen Detect (.bat)
+                    </h3>
+                    {onResetScreenDetectRegion && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetectPreviewUrl(null);
+                          onResetScreenDetectRegion();
+                        }}
+                        className="text-[11px] font-medium text-sky-400 hover:text-sky-300 transition-colors"
+                      >
+                        Reset Box
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Checks automatically in the background when enabled, or instantly when you press{' '}
+                    <span className="font-mono text-sky-300">{detectKeyLabel}</span>. Press{' '}
+                    <span className="font-mono text-sky-300">
+                      {formatKeyLabel(keybinds.autoDetectToggle)}
+                    </span>{' '}
+                    in-game to turn auto-switch ON/OFF, or{' '}
+                    <span className="font-mono text-slate-200">Shift+{detectKeyLabel}</span>{' '}
+                    to drag-select a custom region.
+                  </p>
+
+                  {onToggleAutoDetectEnabled && (
+                    <button
+                      type="button"
+                      data-testid="toggle-auto-detect"
+                      onClick={() => onToggleAutoDetectEnabled(!autoDetectEnabled)}
+                      className={`w-full flex items-center justify-between rounded-md border px-2.5 py-1.5 text-[11px] transition-colors ${
+                        autoDetectEnabled
+                          ? 'border-emerald-500/60 bg-emerald-500/12 text-emerald-200'
+                          : 'border-[#242E40] bg-[#0D1118] hover:border-[#36445C] text-slate-300'
+                      }`}
+                    >
+                      <span className="font-medium">
+                        Auto-Switch on launch
+                      </span>
+                      <span className="flex items-center gap-2 font-mono">
+                        <span className="text-[10px] text-slate-400">
+                          {formatKeyLabel(keybinds.autoDetectToggle)}
+                        </span>
+                        <span
+                          className={
+                            autoDetectEnabled ? 'text-emerald-300 font-semibold' : 'text-slate-500'
+                          }
+                        >
+                          {autoDetectEnabled ? 'ON' : 'OFF'}
+                        </span>
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Region Preview (16:9 schematic or user-loaded screenshot) */}
+                  <div className="relative w-full aspect-video rounded-md overflow-hidden border border-[#242E40] bg-[#090C12]">
+                    {detectPreviewUrl ? (
+                      <img
+                        src={detectPreviewUrl}
+                        alt="Screen detect region preview"
+                        className="w-full h-full object-fill opacity-85"
+                      />
+                    ) : (
+                      <div className="absolute inset-0">
+                        {/* Subtle HUD reference lines */}
+                        <div className="absolute top-[4%] left-1/2 -translate-x-1/2 w-[26%] h-[7%] rounded-sm border border-slate-700/60 bg-slate-800/30" />
+                        <div className="absolute top-[6%] left-[3%] w-[12%] h-[22%] rounded-full border border-slate-700/50 bg-slate-800/20" />
+                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5">
+                          <div className="absolute left-1/2 top-0 bottom-0 w-px -translate-x-1/2 bg-emerald-400/60" />
+                          <div className="absolute top-1/2 left-0 right-0 h-px -translate-y-1/2 bg-emerald-400/60" />
+                        </div>
+                        <div className="absolute bottom-[5%] left-[3%] w-[16%] h-[6%] rounded-sm border border-slate-700/50 bg-slate-800/25" />
+                        <div className="absolute bottom-[13%] right-[2%] w-[15%] h-[26%] flex flex-col justify-end gap-1.5 pr-1">
+                          <div className="h-[22%] w-[75%] ml-auto rounded-sm bg-slate-700/35" />
+                          <div className="h-[22%] w-[82%] ml-auto rounded-sm bg-slate-600/35" />
+                          <div className="h-[30%] w-full rounded-sm bg-slate-200/25 border border-slate-300/35 flex items-end justify-end px-1 pb-0.5">
+                            <span className="text-[7px] font-mono text-slate-200/80 leading-none">
+                              HUD
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <div
+                      data-testid="screen-detect-preview-box"
+                      className="absolute border-2 border-sky-400 bg-sky-400/20 pointer-events-none"
+                      style={{
+                        left: `${curRegion.x * 100}%`,
+                        top: `${curRegion.y * 100}%`,
+                        width: `${curRegion.w * 100}%`,
+                        height: `${curRegion.h * 100}%`,
+                      }}
+                    >
+                      <span className="absolute -top-4 left-0 text-[9px] font-mono bg-[#0B0E14]/90 text-sky-300 px-1 rounded-xs whitespace-nowrap">
+                        Scan
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Quick Region Presets */}
+                  <div className="grid grid-cols-2 gap-1">
+                    {SCREEN_DETECT_REGION_PRESETS.map((rp) => {
+                      const isMatch =
+                        Math.abs(curRegion.x - rp.region.x) < 0.01 &&
+                        Math.abs(curRegion.y - rp.region.y) < 0.01 &&
+                        Math.abs(curRegion.w - rp.region.w) < 0.01 &&
+                        Math.abs(curRegion.h - rp.region.h) < 0.01;
+                      return (
+                        <button
+                          key={rp.id}
+                          type="button"
+                          data-testid={`screen-region-${rp.id}`}
+                          onClick={() => onUpdateScreenDetectRegion({ ...rp.region })}
+                          className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            isMatch
+                              ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                              : 'border-[#242E40] bg-[#0D1118] text-slate-300 hover:border-[#36445C]'
+                          }`}
+                        >
+                          {rp.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Fine-tuned % bounds */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    {(
+                      [
+                        { field: 'x', label: 'Left %', max: Math.max(0, Math.round((1 - curRegion.w) * 100)) },
+                        { field: 'y', label: 'Top %', max: Math.max(0, Math.round((1 - curRegion.h) * 100)) },
+                        { field: 'w', label: 'Width %', min: 5, max: 100 },
+                        { field: 'h', label: 'Height %', min: 5, max: 100 },
+                      ] as { field: keyof ScreenDetectRegion; label: string; min?: number; max: number }[]
+                    ).map((item) => (
+                      <label key={item.field} className="space-y-1">
+                        <div className="flex items-center justify-between text-slate-400">
+                          <span>{item.label}</span>
+                          <span className="font-mono text-slate-200">
+                            {Math.round(curRegion[item.field] * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={item.min ?? 0}
+                          max={item.max}
+                          step={1}
+                          value={Math.round(curRegion[item.field] * 100)}
+                          onChange={(e) => {
+                            const val = Number(e.target.value) / 100;
+                            onUpdateScreenDetectRegion(
+                              normalizeScreenDetectRegion({
+                                ...curRegion,
+                                [item.field]: val,
+                              }),
+                            );
+                          }}
+                          className="w-full accent-sky-400 cursor-pointer"
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={detectPreviewFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setDetectPreviewUrl(reader.result);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => detectPreviewFileRef.current?.click()}
+                      className="flex-1 flex items-center justify-center gap-1.5 rounded-md border border-[#242E40] bg-[#0D1118] hover:border-[#36445C] px-2 py-1 text-[11px] text-slate-300 transition-colors"
+                    >
+                      <ImageIcon className="w-3 h-3 text-sky-400" />
+                      {detectPreviewUrl ? 'Change Screenshot' : 'Preview on Screenshot'}
+                    </button>
+                    {detectPreviewUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setDetectPreviewUrl(null)}
+                        className="rounded-md border border-[#242E40] bg-[#0D1118] hover:border-[#36445C] px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 transition-colors"
+                        title="Clear screenshot preview"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Linked 22 CS2 weapon silhouettes */}
+                  {(() => {
+                    const linkedIcons = buildScreenDetectIconPayload(presets);
+                    return (
+                      <div className="pt-2 border-t border-[#1C2330]">
+                        <button
+                          type="button"
+                          data-testid="toggle-linked-icons"
+                          onClick={() => setShowLinkedIcons((v) => !v)}
+                          className="w-full flex items-center justify-between text-[11px] text-slate-300 hover:text-sky-300 transition-colors py-0.5"
+                        >
+                          <span>Linked weapon icons ({linkedIcons.length})</span>
+                          <span className="font-mono text-sky-400">
+                            {showLinkedIcons ? 'Hide' : 'Show'}
+                          </span>
+                        </button>
+                        {showLinkedIcons && (
+                          <div
+                            data-testid="linked-weapon-icons-grid"
+                            className="mt-2 grid grid-cols-2 gap-1 max-h-56 overflow-y-auto pr-0.5"
+                          >
+                            {linkedIcons.map((entry) => {
+                              const p = presets[entry.idx];
+                              if (!p) return null;
+                              const isActive = p.id === preset.id;
+                              const bits = decodeWeaponIconHex(entry.hex);
+                              const pathParts: string[] = [];
+                              for (let y = 0; y < WEAPON_ICON_H; y++) {
+                                const ro = y * WEAPON_ICON_W;
+                                let x = 0;
+                                while (x < WEAPON_ICON_W) {
+                                  if (bits[ro + x]) {
+                                    const start = x;
+                                    while (x < WEAPON_ICON_W && bits[ro + x]) x++;
+                                    pathParts.push(`M${start},${y}h${x - start}v1h-${x - start}z`);
+                                  } else {
+                                    x++;
+                                  }
+                                }
+                              }
+                              return (
+                                <button
+                                  key={`${p.id}-${entry.idx}`}
+                                  type="button"
+                                  onClick={() => onSelectPreset(p.id)}
+                                  className={`flex flex-col items-center gap-1 rounded-md border px-1.5 py-1.5 transition-colors ${
+                                    isActive
+                                      ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                                      : 'border-[#242E40] bg-[#0D1118] text-slate-300 hover:border-[#36445C]'
+                                  }`}
+                                  title={`Select ${entry.name} preset`}
+                                >
+                                  <svg
+                                    viewBox={`0 0 ${WEAPON_ICON_W} ${WEAPON_ICON_H}`}
+                                    className="w-full h-5"
+                                    preserveAspectRatio="xMidYMid meet"
+                                  >
+                                    <path
+                                      d={pathParts.join('')}
+                                      fill={isActive ? '#7dd3fc' : '#e2e8f0'}
+                                    />
+                                  </svg>
+                                  <span className="text-[10px] font-medium leading-none truncate max-w-full">
+                                    {entry.name}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              );
+            })()}
           </div>
         )}
 

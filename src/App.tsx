@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActionToast,
   BuiltinBackgroundId,
@@ -9,6 +9,8 @@ import {
   MappingPreset,
   Point2D,
   PresetsStoreState,
+  RadialWheelConfig,
+  ScreenDetectRegion,
   WorkspaceMode,
 } from './types';
 import {
@@ -21,7 +23,7 @@ import {
   generateAutoHotkeyScript,
   generateLauncherBatScript,
   generateWindowsBatScript,
-  getDotClickState,
+  getTimedClickState,
   makeId,
   MAX_AUTO_DOTS,
   MIN_AUTO_DOTS,
@@ -53,6 +55,17 @@ import { MappingCanvas } from './components/MappingCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ActionHudToast } from './components/ActionHudToast';
+import { RadialPresetMenu } from './components/RadialPresetMenu';
+import {
+  addPreset,
+  createDefaultRadialWheels,
+  normalizeRadialWheels,
+  removePreset,
+} from './lib/radialMenu';
+import {
+  DEFAULT_SCREEN_DETECT_REGION,
+  normalizeScreenDetectRegion,
+} from './lib/screenDetect';
 
 const IDLE_TELEMETRY: LiveTelemetry = {
   active: false,
@@ -82,11 +95,26 @@ export default function App() {
   const [appEnabled, setAppEnabled] = useState(true);
   const [liveTelemetry, setLiveTelemetry] = useState<LiveTelemetry>(IDLE_TELEMETRY);
   const [actionToast, setActionToast] = useState<ActionToast | null>(null);
+  const [radialOpen, setRadialOpen] = useState(false);
+  const [radialWheelIndex, setRadialWheelIndex] = useState(0);
+  const [radialHoveredIndex, setRadialHoveredIndex] = useState<number | null>(null);
+  const [radialAimVector, setRadialAimVector] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const keybinds: KeybindConfig = {
     ...DEFAULT_KEYBINDS,
     ...(store.keybinds ?? {}),
   };
+
+  const radialWheels = useMemo(
+    () => normalizeRadialWheels(store.radialWheels, store.presets),
+    [store.radialWheels, store.presets],
+  );
+
+  const screenDetectRegion = useMemo(
+    () => normalizeScreenDetectRegion(store.screenDetectRegion),
+    [store.screenDetectRegion],
+  );
+  const autoDetectEnabled = Boolean(store.autoDetectEnabled);
 
   const activePreset =
     store.presets.find((p) => p.id === store.activePresetId) ?? store.presets[0];
@@ -98,10 +126,17 @@ export default function App() {
   // Refs for smooth, low-latency live hold execution
   const activePresetRef = useRef<MappingPreset>(activePreset);
   const storeRef = useRef<PresetsStoreState>(store);
+  const radialWheelsRef = useRef<RadialWheelConfig[]>(radialWheels);
+  const screenDetectRegionRef = useRef<ScreenDetectRegion>(screenDetectRegion);
+  const autoDetectEnabledRef = useRef<boolean>(autoDetectEnabled);
   const keybindsRef = useRef<KeybindConfig>(keybinds);
   const appEnabledRef = useRef<boolean>(appEnabled);
   const capturingKeyRef = useRef<boolean>(false);
-  const pixelScaleRef = useRef<number>(260);
+  const radialOpenRef = useRef<boolean>(false);
+  const radialWheelIndexRef = useRef<number>(0);
+  const radialTriggerKeyRef = useRef<string | null>(null);
+  const radialHoveredRef = useRef<number | null>(null);
+  const pixelScaleRef = useRef<number>(226.464);
   const holdActiveRef = useRef<boolean>(false);
   const holdStartRef = useRef<number>(0);
   const lastCycleRef = useRef<number>(0);
@@ -116,6 +151,22 @@ export default function App() {
   const offlineEditorB64Ref = useRef<string | null>(null);
 
   useEffect(() => {
+    radialOpenRef.current = radialOpen;
+  }, [radialOpen]);
+
+  useEffect(() => {
+    radialWheelIndexRef.current = radialWheelIndex;
+  }, [radialWheelIndex]);
+
+  useEffect(() => {
+    radialWheelsRef.current = radialWheels;
+  }, [radialWheels]);
+
+  useEffect(() => {
+    radialHoveredRef.current = radialHoveredIndex;
+  }, [radialHoveredIndex]);
+
+  useEffect(() => {
     activePresetRef.current = activePreset;
   }, [activePreset]);
 
@@ -125,7 +176,9 @@ export default function App() {
 
   useEffect(() => {
     keybindsRef.current = keybinds;
-  }, [keybinds]);
+    screenDetectRegionRef.current = screenDetectRegion;
+    autoDetectEnabledRef.current = autoDetectEnabled;
+  }, [keybinds, screenDetectRegion, autoDetectEnabled]);
 
   useEffect(() => {
     appEnabledRef.current = appEnabled;
@@ -281,15 +334,13 @@ export default function App() {
           let tapCount = 0;
           let tapDown = false;
           if (autoTapOn) {
-            const dotClick = getDotClickState(
-              activePresetRef.current.segments,
-              activePresetRef.current.trigger.speed,
-              activePresetRef.current.trigger.loopWhileHeld,
+            const timedClick = getTimedClickState(
               elapsedMs,
+              activePresetRef.current.trigger.tapIntervalMs,
               activePresetRef.current.trigger.tapHoldMs,
             );
-            tapCount = dotClick.tapCount;
-            tapDown = dotClick.tapDown;
+            tapCount = timedClick.tapCount;
+            tapDown = timedClick.tapDown;
           }
 
           setLiveTelemetry({
@@ -382,6 +433,42 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target) || capturingKeyRef.current) return;
+
+      // GTA-style Hold [1-6] or [Alt] to open or switch directly between the 7 Radial Preset Wheels
+      const matchesWheelKey = (keyEvt: KeyboardEvent, openKey?: string) => {
+        if (!openKey || openKey === 'Alt') return keyEvt.key === 'Alt';
+        if (openKey === 'AltLeft' || openKey === 'AltRight') return keyEvt.code === openKey;
+        return keyEvt.code === openKey;
+      };
+      if (!e.ctrlKey && !e.metaKey) {
+        const matchedWheelIdx = radialWheelsRef.current.findIndex(
+          (w) =>
+            matchesWheelKey(e, w.openKey) &&
+            activePresetRef.current.trigger.keyCode !== e.code,
+        );
+        if (matchedWheelIdx >= 0) {
+          e.preventDefault();
+          const matchedWheel = radialWheelsRef.current[matchedWheelIdx];
+          if (!e.repeat) {
+            if (!radialOpenRef.current) {
+              radialOpenRef.current = true;
+              radialWheelIndexRef.current = matchedWheelIdx;
+              radialTriggerKeyRef.current = matchedWheel.openKey ?? 'Alt';
+              radialHoveredRef.current = null;
+              setRadialWheelIndex(matchedWheelIdx);
+              setRadialHoveredIndex(null);
+              setRadialAimVector({ x: 0, y: 0 });
+              setRadialOpen(true);
+            } else if (radialWheelIndexRef.current !== matchedWheelIdx) {
+              radialWheelIndexRef.current = matchedWheelIdx;
+              setRadialWheelIndex(matchedWheelIdx);
+            }
+          }
+          return;
+        }
+      }
+
+      if (radialOpenRef.current) return;
       const kb = keybindsRef.current;
 
       if (
@@ -472,7 +559,7 @@ export default function App() {
       ) {
         e.preventDefault();
         const nextScale = clamp(
-          roundTo((activePresetRef.current.trigger.movementScale ?? 1) + 0.1, 2),
+          roundTo((activePresetRef.current.trigger.movementScale ?? 1) + 0.05, 2),
           MIN_MOVEMENT_SCALE,
           MAX_MOVEMENT_SCALE,
         );
@@ -492,7 +579,7 @@ export default function App() {
       ) {
         e.preventDefault();
         const nextScale = clamp(
-          roundTo((activePresetRef.current.trigger.movementScale ?? 1) - 0.1, 2),
+          roundTo((activePresetRef.current.trigger.movementScale ?? 1) - 0.05, 2),
           MIN_MOVEMENT_SCALE,
           MAX_MOVEMENT_SCALE,
         );
@@ -512,8 +599,7 @@ export default function App() {
       ) {
         e.preventDefault();
         const cur = activePresetRef.current.trigger.speed;
-        const step = cur < 3 ? 0.25 : cur < 6 ? 0.5 : 1.0;
-        const nextSpeed = clamp(roundTo(cur + step, 2), 0.25, 10.0);
+        const nextSpeed = clamp(roundTo(cur + 0.05, 2), 0.05, 30.0);
         updateActivePreset((p) => ({
           ...p,
           trigger: { ...p.trigger, speed: nextSpeed },
@@ -530,8 +616,7 @@ export default function App() {
       ) {
         e.preventDefault();
         const cur = activePresetRef.current.trigger.speed;
-        const step = cur <= 3 ? 0.25 : cur <= 6 ? 0.5 : 1.0;
-        const nextSpeed = clamp(roundTo(cur - step, 2), 0.25, 10.0);
+        const nextSpeed = clamp(roundTo(cur - 0.05, 2), 0.05, 30.0);
         updateActivePreset((p) => ({
           ...p,
           trigger: { ...p.trigger, speed: nextSpeed },
@@ -550,6 +635,47 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      const activeKey = radialTriggerKeyRef.current;
+      const isTriggerRelease =
+        !activeKey || activeKey === 'Alt' ? e.key === 'Alt' : e.code === activeKey;
+      if (radialOpenRef.current && isTriggerRelease) {
+        e.preventDefault();
+        const chosenIdx = radialHoveredRef.current;
+        const chosenWheelIdx = radialWheelIndexRef.current;
+        radialOpenRef.current = false;
+        radialWheelIndexRef.current = 0;
+        radialTriggerKeyRef.current = null;
+        radialHoveredRef.current = null;
+        setRadialOpen(false);
+        setRadialWheelIndex(0);
+        setRadialHoveredIndex(null);
+        setRadialAimVector({ x: 0, y: 0 });
+
+        if (chosenIdx !== null) {
+          const current = storeRef.current;
+          const wheelsNow = radialWheelsRef.current;
+          const activeWheel = wheelsNow[chosenWheelIdx] ?? wheelsNow[0];
+          const byId = new Map(current.presets.map((p) => [p.id, p]));
+          const wheelPresets = activeWheel
+            ? activeWheel.presetIds
+                .map((id) => byId.get(id))
+                .filter((p): p is MappingPreset => Boolean(p))
+            : [];
+          const target = wheelPresets[chosenIdx];
+          if (target) {
+            setStore((prev) => ({ ...prev, activePresetId: target.id }));
+            setSelectedDotId(null);
+            setSelectedSegmentId(null);
+            notifyAction(
+              `Preset: ${target.name} (${activeWheel?.name ?? `Wheel ${chosenWheelIdx + 1}`})`,
+              'active',
+            );
+          }
+        } else {
+          notifyAction(`Kept: ${activePresetRef.current.name}`, 'info');
+        }
+        return;
+      }
       if (workspaceMode !== 'test') return;
       const boundCode = activePresetRef.current.trigger.keyCode;
       if (e.code === boundCode && triggerSourceRef.current === 'key') {
@@ -559,6 +685,16 @@ export default function App() {
     };
 
     const onBlur = () => {
+      if (radialOpenRef.current) {
+        radialOpenRef.current = false;
+        radialWheelIndexRef.current = 0;
+        radialTriggerKeyRef.current = null;
+        radialHoveredRef.current = null;
+        setRadialOpen(false);
+        setRadialWheelIndex(0);
+        setRadialHoveredIndex(null);
+        setRadialAimVector({ x: 0, y: 0 });
+      }
       if (holdActiveRef.current) releaseHoldAndReset();
     };
 
@@ -842,6 +978,9 @@ export default function App() {
       pixelScaleRef.current,
       editorPayload ?? undefined,
       keybindsRef.current,
+      radialWheelsRef.current,
+      screenDetectRegionRef.current,
+      autoDetectEnabledRef.current,
     );
     const blob = new Blob([script], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -964,11 +1103,19 @@ export default function App() {
   const handleCreatePreset = useCallback(
     (name: string) => {
       const next = createBlankPreset(name);
-      setStore((prev) => ({
-        ...prev,
-        activePresetId: next.id,
-        presets: [...prev.presets, next],
-      }));
+      setStore((prev) => {
+        const nextPresets = addPreset(prev.presets, next);
+        const curWheels = normalizeRadialWheels(prev.radialWheels, prev.presets);
+        const nextWheels = curWheels.map((w, i) =>
+          i === 0 ? { ...w, presetIds: [...w.presetIds, next.id] } : w,
+        );
+        return {
+          ...prev,
+          activePresetId: next.id,
+          presets: nextPresets,
+          radialWheels: nextWheels,
+        };
+      });
       setSelectedDotId(null);
       setSelectedSegmentId(null);
       notifyAction(`Created Preset: ${next.name}`, 'active');
@@ -982,11 +1129,18 @@ export default function App() {
         const source = prev.presets.find((p) => p.id === id);
         if (!source) return prev;
         const copy = duplicatePreset(source);
+        const curWheels = normalizeRadialWheels(prev.radialWheels, prev.presets);
+        const hasSourceIdx = curWheels.findIndex((w) => w.presetIds.includes(source.id));
+        const targetWheelIdx = hasSourceIdx >= 0 ? hasSourceIdx : 0;
+        const nextWheels = curWheels.map((w, i) =>
+          i === targetWheelIdx ? { ...w, presetIds: [...w.presetIds, copy.id] } : w,
+        );
         notifyAction(`Copied Preset: ${copy.name}`, 'info');
         return {
           ...prev,
           activePresetId: copy.id,
           presets: [...prev.presets, copy],
+          radialWheels: nextWheels,
         };
       });
     },
@@ -1011,11 +1165,12 @@ export default function App() {
       setStore((prev) => {
         if (prev.presets.length <= 1) return prev;
         const removed = prev.presets.find((p) => p.id === id);
-        const remaining = prev.presets.filter((p) => p.id !== id);
+        const remaining = removePreset(prev.presets, id, true);
         const activePresetId =
           prev.activePresetId === id ? remaining[0].id : prev.activePresetId;
+        const nextWheels = normalizeRadialWheels(prev.radialWheels, remaining);
         if (removed) notifyAction(`Deleted Preset: ${removed.name}`, 'warn');
-        return { ...prev, activePresetId, presets: remaining };
+        return { ...prev, activePresetId, presets: remaining, radialWheels: nextWheels };
       });
       setSelectedDotId(null);
       setSelectedSegmentId(null);
@@ -1054,11 +1209,21 @@ export default function App() {
   const handleImportPresetText = useCallback(
     (text: string) => {
       const imported = parseImportedPresets(text);
-      setStore((prev) => ({
-        ...prev,
-        activePresetId: imported[0].id,
-        presets: [...prev.presets, ...imported],
-      }));
+      setStore((prev) => {
+        const nextPresets = [...prev.presets, ...imported];
+        const curWheels = normalizeRadialWheels(prev.radialWheels, prev.presets);
+        const nextWheels = curWheels.map((w, i) =>
+          i === 0
+            ? { ...w, presetIds: [...w.presetIds, ...imported.map((item) => item.id)] }
+            : w,
+        );
+        return {
+          ...prev,
+          activePresetId: imported[0].id,
+          presets: nextPresets,
+          radialWheels: nextWheels,
+        };
+      });
       notifyAction(`Imported ${imported.length} Preset${imported.length > 1 ? 's' : ''}`, 'active');
     },
     [notifyAction],
@@ -1070,10 +1235,45 @@ export default function App() {
       activePresetId: defaults[0].id,
       presets: defaults,
       keybinds: { ...DEFAULT_KEYBINDS },
+      radialWheels: createDefaultRadialWheels(defaults),
+      screenDetectRegion: { ...DEFAULT_SCREEN_DETECT_REGION },
+      autoDetectEnabled: false,
     });
     setSelectedDotId(null);
     setSelectedSegmentId(null);
-    notifyAction('Restored Default Presets & Keys', 'warn');
+    notifyAction('Restored Default Presets, Wheels & Keys', 'warn');
+  }, [notifyAction]);
+
+  const handleUpdateRadialWheel = useCallback(
+    (wheelIndex: number, patch: { name?: string; openKey?: string; presetIds?: string[] }) => {
+      setStore((prev) => {
+        const current = normalizeRadialWheels(prev.radialWheels, prev.presets);
+        const validIds = new Set(prev.presets.map((p) => p.id));
+        const nextWheels = current.map((wheel, idx) => {
+          if (idx !== wheelIndex) return wheel;
+          const nextName =
+            typeof patch.name === 'string' ? patch.name : wheel.name;
+          const nextOpenKey =
+            typeof patch.openKey === 'string' && patch.openKey.trim()
+              ? patch.openKey.trim()
+              : wheel.openKey;
+          const nextPresetIds = Array.isArray(patch.presetIds)
+            ? Array.from(new Set(patch.presetIds.filter((id) => validIds.has(id))))
+            : wheel.presetIds;
+          return { ...wheel, name: nextName, openKey: nextOpenKey, presetIds: nextPresetIds };
+        });
+        return { ...prev, radialWheels: nextWheels };
+      });
+    },
+    [],
+  );
+
+  const handleResetRadialWheels = useCallback(() => {
+    setStore((prev) => ({
+      ...prev,
+      radialWheels: createDefaultRadialWheels(prev.presets),
+    }));
+    notifyAction('Reset 7 Radial Wheels to Default', 'info');
   }, [notifyAction]);
 
   const handleUpdateKeybind = useCallback(
@@ -1097,6 +1297,8 @@ export default function App() {
         sizeDown: 'Size Down',
         speedUp: 'Speed Up',
         speedDown: 'Speed Down',
+        detectPreset: 'Screen Detect',
+        autoDetectToggle: 'Auto-Switch ON / OFF',
         openOfflineEditor: 'Open Editor',
         exitRunner: 'Exit Runner',
       };
@@ -1113,6 +1315,35 @@ export default function App() {
     notifyAction('Keybinds Reset to Default', 'warn');
   }, [notifyAction]);
 
+  const handleUpdateScreenDetectRegion = useCallback((next: ScreenDetectRegion) => {
+    setStore((prev) => ({
+      ...prev,
+      screenDetectRegion: normalizeScreenDetectRegion(next),
+    }));
+  }, []);
+
+  const handleResetScreenDetectRegion = useCallback(() => {
+    setStore((prev) => ({
+      ...prev,
+      screenDetectRegion: { ...DEFAULT_SCREEN_DETECT_REGION },
+    }));
+    notifyAction('Screen Detect Region Reset', 'info');
+  }, [notifyAction]);
+
+  const handleToggleAutoDetectEnabled = useCallback(
+    (enabled: boolean) => {
+      setStore((prev) => ({
+        ...prev,
+        autoDetectEnabled: enabled,
+      }));
+      notifyAction(
+        enabled ? 'Auto-Switch starts ON in .bat' : 'Auto-Switch starts OFF in .bat',
+        enabled ? 'active' : 'warn',
+      );
+    },
+    [notifyAction],
+  );
+
   const handleResizePixelScale = useCallback((scale: number) => {
     pixelScaleRef.current = scale;
   }, []);
@@ -1120,6 +1351,35 @@ export default function App() {
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#0B0E14] text-slate-100">
       <ActionHudToast toast={actionToast} />
+      <RadialPresetMenu
+        open={radialOpen}
+        wheels={radialWheels}
+        activeWheelIndex={radialWheelIndex}
+        allPresets={store.presets}
+        activePresetId={activePreset.id}
+        hoveredIndex={radialHoveredIndex}
+        aimVector={radialAimVector}
+        onWheelIndexChange={(idx) => {
+          radialWheelIndexRef.current = idx;
+          setRadialWheelIndex(idx);
+        }}
+        onHoverIndexChange={(idx) => {
+          radialHoveredRef.current = idx;
+          setRadialHoveredIndex(idx);
+        }}
+        onAimVectorChange={setRadialAimVector}
+        onCancel={() => {
+          radialOpenRef.current = false;
+          radialWheelIndexRef.current = 0;
+          radialTriggerKeyRef.current = null;
+          radialHoveredRef.current = null;
+          setRadialOpen(false);
+          setRadialWheelIndex(0);
+          setRadialHoveredIndex(null);
+          setRadialAimVector({ x: 0, y: 0 });
+          notifyAction(`Kept: ${activePresetRef.current.name}`, 'info');
+        }}
+      />
 
       <TopBar
         activePreset={activePreset}
@@ -1345,6 +1605,14 @@ export default function App() {
           onCapturingKeyChange={(capturing) => {
             capturingKeyRef.current = capturing;
           }}
+          radialWheels={radialWheels}
+          onUpdateRadialWheel={handleUpdateRadialWheel}
+          onResetRadialWheels={handleResetRadialWheels}
+          screenDetectRegion={screenDetectRegion}
+          onUpdateScreenDetectRegion={handleUpdateScreenDetectRegion}
+          onResetScreenDetectRegion={handleResetScreenDetectRegion}
+          autoDetectEnabled={autoDetectEnabled}
+          onToggleAutoDetectEnabled={handleToggleAutoDetectEnabled}
         />
       </main>
       <OfflineIndicator />
